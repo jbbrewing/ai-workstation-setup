@@ -1,0 +1,9 @@
+{
+  "sync_rgb": true,
+  "channels": [
+    { "mode": "Sync" },
+    { "mode": "Sync" },
+    { "mode": "Sync" },
+    { "mode": "Sync" }
+  ]
+}
