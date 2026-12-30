@@ -1,0 +1,100 @@
+#!/opt/load-rgb/.venv/bin/python
+import os
+import sys
+import time
+from openrgb import OpenRGBClient
+from openrgb.utils import RGBColor
+
+HOST = "127.0.0.1"
+PORT = 6742
+CONFIG_PATH = "/etc/default/rgb-color"
+SKIP_DEVICES = ("lian li",)
+
+
+def connect_with_retry(timeout: float = 30.0) -> OpenRGBClient:
+    deadline = time.monotonic() + timeout
+    last_err = None
+    while time.monotonic() < deadline:
+        try:
+            client = OpenRGBClient(HOST, PORT, name="RGBColorSetter")
+            if len(client.devices) > 0:
+                return client
+        except Exception as e:
+            last_err = e
+        time.sleep(1.0)
+    raise RuntimeError(f"Could not connect to OpenRGB SDK on {HOST}:{PORT}: {last_err}")
+
+
+def apply_color(r: int, g: int, b: int) -> None:
+    client = connect_with_retry()
+    color = RGBColor(r, g, b)
+    preferred_modes = ("direct", "custom", "static", "static color")
+
+    for i, dev in enumerate(client.devices):
+        if any(tag in dev.name.lower() for tag in SKIP_DEVICES):
+            print(f"[{i}] Skipped {dev.name}")
+            continue
+        if len(dev.leds) == 0:
+            continue
+
+        mode_map = {m.name.lower(): m for m in dev.modes}
+        for wanted in preferred_modes:
+            if wanted in mode_map:
+                try:
+                    dev.set_mode(mode_map[wanted])
+                except Exception as e:
+                    print(f"[{i}] Mode warning for {dev.name}: {e}")
+                break
+
+        dev.set_colors([color] * len(dev.leds))
+        print(f"[{i}] Set {dev.name} ({len(dev.leds)} LEDs) -> RGB({r}, {g}, {b})")
+
+
+def load_saved_rgb():
+    r, g, b = 255, 170, 80
+    if os.path.exists(CONFIG_PATH):
+        with open(CONFIG_PATH) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = [p.strip() for p in line.split("=", 1)]
+                if k == "RGB_R":
+                    r = int(v)
+                elif k == "RGB_G":
+                    g = int(v)
+                elif k == "RGB_B":
+                    b = int(v)
+    return r, g, b
+
+
+def save_rgb(r: int, g: int, b: int) -> None:
+    with open(CONFIG_PATH, "w") as f:
+        f.write(f"RGB_R={r}\nRGB_G={g}\nRGB_B={b}\n")
+    print(f"Saved startup color RGB({r}, {g}, {b}) to {CONFIG_PATH}")
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["--from-config"]:
+        r, g, b = load_saved_rgb()
+        apply_color(r, g, b)
+        return
+
+    save = False
+    if args and args[0] == "--save":
+        save = True
+        args = args[1:]
+
+    if len(args) != 3:
+        print("Usage: rgb-color [--save] <R> <G> <B>  (0-255)  |  rgb-color --from-config")
+        sys.exit(1)
+
+    r, g, b = (max(0, min(255, int(x))) for x in args)
+    if save:
+        save_rgb(r, g, b)
+    apply_color(r, g, b)
+
+
+if __name__ == "__main__":
+    main()
