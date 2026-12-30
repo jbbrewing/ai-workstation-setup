@@ -1,0 +1,12 @@
+[Unit]
+Description=OpenRGB SDK Server
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/openrgb --server --server-host 127.0.0.1 --server-port 6742 --noautoconnect
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
