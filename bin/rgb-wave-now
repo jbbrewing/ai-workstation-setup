@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+if [[ -n "${1:-}" ]]; then
+  printf '%s\n' "$1" | sudo tee /run/rgb-wave.trigger >/dev/null
+else
+  sudo rm -f /run/rgb-wave.trigger
+fi
+sudo systemctl kill -s SIGUSR1 rgb-wave.service
+echo "Wave triggered${1:+ (hue ${1} deg)}!"
