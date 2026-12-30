@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BASALT_DIR="$HOME/ai/basalt"
+BASALT_BIN="$BASALT_DIR/bin/basalt"
+CONFIG_LINK="$BASALT_DIR/basalt_config.json"
+CONFIGS_DIR="$BASALT_DIR/configs"
+HEALTH_URL="http://127.0.0.1:8080/health"
+
+usage() {
+  cat <<'USAGE'
+Usage: bsrv <command> [args]
+
+Commands:
+  start              Validate config and start basalt + basalt-proxy
+  stop | shutdown    Cleanly stop basalt-proxy and basalt
+  restart            Validate config and restart basalt + basalt-proxy
+  status             Show service states, active model /health, and GPU VRAM
+  models             List available model configs in ~/ai/basalt/configs/
+  switch <name>      Validate, switch active model config, and restart server
+  test               Send a quick streaming test prompt to the active model
+  logs               Follow live basalt.service logs
+USAGE
+}
+
+check_config() {
+  local cfg="${1:-$CONFIG_LINK}"
+  if [[ ! -f "$cfg" ]]; then
+    echo "Error: Config not found: $cfg" >&2
+    exit 1
+  fi
+  "$BASALT_BIN" config check "$cfg"
+  python3 - "$cfg" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+def find_port_8080(obj):
+    if isinstance(obj, dict):
+        if obj.get("port") == 8080:
+            return True
+        return any(find_port_8080(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(find_port_8080(v) for v in obj)
+    return False
+if find_port_8080(data):
+    print(
+        f"Error: {sys.argv[1]} specifies port 8080, which conflicts with basalt-proxy.\n"
+        "Change port to 8081 in that config before starting.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+PY
+}
+
+wait_health() {
+  for _ in $(seq 1 20); do
+    if out=$(curl -fsS --max-time 1 "$HEALTH_URL" 2>/dev/null); then
+      echo "Health: $out"
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "Services started, waiting on Basalt /health (check: bsrv logs)."
+}
+
+cmd_status() {
+  printf "Services: basalt=%s  basalt-proxy=%s  rgb-wave=%s\n" \
+    "$(systemctl is-active basalt.service 2>/dev/null || true)" \
+    "$(systemctl is-active basalt-proxy.service 2>/dev/null || true)" \
+    "$(systemctl is-active rgb-wave.service 2>/dev/null || true)"
+  if [[ -L "$CONFIG_LINK" ]]; then
+    echo "Config:   $(readlink "$CONFIG_LINK")"
+  fi
+  if out=$(curl -fsS --max-time 1 "$HEALTH_URL" 2>/dev/null); then
+    echo "Health:   $out"
+  else
+    echo "Health:   offline"
+  fi
+  nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu \
+    --format=csv,noheader 2>/dev/null | sed 's/^/GPU /'
+}
+
+cmd_models() {
+  local active=""
+  [[ -L "$CONFIG_LINK" ]] && active="$(basename "$(readlink -f "$CONFIG_LINK")")"
+  shopt -s nullglob
+  local files=("$CONFIGS_DIR"/*.json)
+  if (( ${#files[@]} == 0 )); then
+    echo "No model configs found in $CONFIGS_DIR"
+    return 0
+  fi
+  for f in "${files[@]}"; do
+    local base name mark="  "
+    base="$(basename "$f")"
+    name="${base%.json}"
+    [[ "$base" == "$active" ]] && mark="* "
+    echo "${mark}${name}  ($f)"
+  done
+}
+
+cmd_switch() {
+  local name="${1:-}"
+  if [[ -z "$name" ]]; then
+    echo "Usage: bsrv switch <model-config-name>" >&2
+    cmd_models
+    exit 1
+  fi
+  name="${name%.json}"
+  local target="$CONFIGS_DIR/${name}.json"
+  if [[ ! -f "$target" ]]; then
+    echo "Error: Model config not found: $target" >&2
+    cmd_models
+    exit 1
+  fi
+  check_config "$target"
+  ln -sfn "configs/${name}.json" "$CONFIG_LINK"
+  echo "Switched active config -> configs/${name}.json"
+  sudo systemctl restart basalt.service basalt-proxy.service
+  wait_health
+}
+
+cmd_test() {
+  local model
+  model=$(curl -fsS --max-time 2 "$HEALTH_URL" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("model",""))')
+  if [[ -z "$model" ]]; then
+    echo "Error: Basalt is offline or did not report a model name on $HEALTH_URL" >&2
+    exit 1
+  fi
+  echo "Testing active model: $model"
+  curl -sS -N http://127.0.0.1:8080/v1/chat/completions \
+    -H 'Content-Type: application/json' \
+    -d "{\"model\":\"${model}\",\"stream\":true,\"max_tokens\":128,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with ready and your model name.\"}]}"
+  echo
+}
+
+case "${1:-status}" in
+  start)
+    check_config
+    sudo systemctl start basalt.service basalt-proxy.service
+    wait_health
+    ;;
+  stop|shutdown|off)
+    sudo systemctl stop basalt-proxy.service basalt.service
+    echo "Basalt server and proxy stopped."
+    ;;
+  restart)
+    check_config
+    sudo systemctl restart basalt.service basalt-proxy.service
+    wait_health
+    ;;
+  status)
+    cmd_status
+    ;;
+  models|list)
+    cmd_models
+    ;;
+  switch)
+    cmd_switch "${2:-}"
+    ;;
+  test)
+    cmd_test
+    ;;
+  logs)
+    journalctl -u basalt.service -n 40 -f
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    echo "Unknown command: $1" >&2
+    usage
+    exit 1
+    ;;
+esac
