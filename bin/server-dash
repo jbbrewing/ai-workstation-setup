@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" != "--loop" ]]; then
+  if tmux has-session -t server-dash 2>/dev/null; then
+    exec tmux attach-session -t server-dash
+  fi
+  exec tmux new-session -s server-dash "$0 --loop"
+fi
+
+while true; do
+  clear
+  echo "================================================================================"
+  printf "  AI WORKSTATION DASHBOARD  |  %s  |  up %s\n" "$(hostname)" "$(uptime -p | sed 's/^up //')"
+  echo "================================================================================"
+
+  echo ""
+  echo "[NETWORK]"
+  IW_BIN=$(command -v iw || echo /usr/sbin/iw)
+  wifi_iface=$("$IW_BIN" dev 2>/dev/null | awk '$1=="Interface"{print $2; exit}')
+  if [[ -n "${wifi_iface:-}" ]]; then
+    wifi_info=$("$IW_BIN" dev "$wifi_iface" link 2>/dev/null | awk '/SSID:|signal:/{gsub(/^[ \t]+/, ""); printf "%s  ", $0}')
+  else
+    wifi_info="no wifi interface"
+  fi
+  printf "  Local IP:  %s\n" "$(hostname -I | awk '{print $1}')"
+  printf "  Wi-Fi:     %s\n" "${wifi_info:-disconnected}"
+  if command -v tailscale >/dev/null 2>&1; then
+    printf "  Tailscale: %s\n" "$(tailscale ip -4 2>/dev/null | head -n1 || echo 'offline')"
+  fi
+
+  echo ""
+  echo "[SYSTEM]"
+  printf "  Load Avg:  %s\n" "$(cut -d' ' -f1-3 /proc/loadavg)"
+  printf "  Memory:    %s\n" "$(free -h | awk '/^Mem:/{printf "%s / %s (avail %s)", $3, $2, $7}')"
+  printf "  Root Disk: %s\n" "$(df -h / | awk 'NR==2{printf "%s / %s (%s)", $3, $2, $5}')"
+
+  echo ""
+  echo "[GPUS]"
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw \
+      --format=csv,noheader 2>/dev/null | while IFS=',' read -r idx name temp util memu memt pwr; do
+        printf "  GPU %s: %-30s | %3sC | %4s | %s / %s | %s\n" \
+          "$(echo "$idx" | xargs)" "$(echo "$name" | xargs)" \
+          "$(echo "$temp" | xargs)" "$(echo "$util" | xargs)" \
+          "$(echo "$memu" | xargs)" "$(echo "$memt" | xargs)" "$(echo "$pwr" | xargs)"
+      done
+  else
+    echo "  nvidia-smi not available"
+  fi
+
+  echo ""
+  echo "[SERVICES]"
+  for svc in basalt basalt-proxy rgb-wave openrgb-server uni-sync; do
+    state=$(systemctl is-active "${svc}.service" 2>/dev/null || true)
+    printf "  %-16s %s\n" "${svc}:" "${state:-inactive}"
+  done
+
+  echo ""
+  echo "[BASALT]"
+  health=$(curl -fsS --max-time 1 http://127.0.0.1:8080/health 2>/dev/null || echo '{"status":"offline"}')
+  state=$(curl -fsS --max-time 1 http://127.0.0.1:8080/_rgb_state 2>/dev/null || echo '{}')
+  printf "  Health:    %s\n" "$health"
+  printf "  Proxy:     %s\n" "$state"
+  echo ""
+  echo "  (Refreshing every 5s — Ctrl+B then D to detach tmux)"
+  sleep 5
+done
