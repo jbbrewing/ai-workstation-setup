@@ -1,0 +1,13 @@
+# Never commit model weights, local environments, or secrets
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+.venv/
+__pycache__/
+*.pyc
+*.log
+*.bak
+basalt/basalt.env
+.env
