@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+sudo systemctl kill -s SIGHUP rgb-wave.service && echo "Reloaded /etc/rgb-wave/layout.json"
