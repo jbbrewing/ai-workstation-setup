@@ -1,0 +1,7 @@
+{
+  "model": "deepseek-v4.1-flash",
+  "model_path": "/home/brewing/ai/models/deepseek-v4.1-flash.gguf",
+  "host": "127.0.0.1",
+  "port": 8081,
+  "idle_unload_sec": 300
+}
