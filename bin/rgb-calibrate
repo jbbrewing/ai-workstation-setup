@@ -1,0 +1,138 @@
+#!/opt/load-rgb/.venv/bin/python
+import json
+import subprocess
+import time
+from openrgb import OpenRGBClient
+from openrgb.utils import RGBColor
+
+HOST = "127.0.0.1"
+PORT = 6742
+LAYOUT_PATH = "/etc/rgb-wave/layout.json"
+
+
+def sweep_zone(zone, label, delay=0.18):
+    n = len(zone.leds)
+    dim = RGBColor(10, 7, 3)
+    cyan = RGBColor(0, 255, 255)
+    print(f"\n=== {label} ({zone.name}, testing LEDs 0..{n-1}) ===")
+    print("Watch the cyan dot. Press Ctrl+C as soon as it vanishes off the strip.")
+    last_i = 0
+    try:
+        for i in range(n):
+            last_i = i
+            frame = [cyan if abs(k - i) <= 1 else dim for k in range(n)]
+            zone.set_colors(frame, fast=True)
+            print(f"  LED {i:02d} / {n-1}", end="\r", flush=True)
+            time.sleep(delay)
+    except KeyboardInterrupt:
+        pass
+    zone.set_colors([dim] * n, fast=True)
+    print(f"\n  Stopped at LED {last_i:02d}.")
+
+
+def ask_int(prompt, default, lo=1, hi=80):
+    while True:
+        raw = input(f"{prompt} [Enter={default}, r=repeat sweep]: ").strip().lower()
+        if raw == "r":
+            return None
+        if raw == "":
+            return default
+        if raw.isdigit() and lo <= int(raw) <= hi:
+            return int(raw)
+        print(f"  Enter a number between {lo} and {hi}, or 'r' to repeat.")
+
+
+def measure_header(zone, label, ask_mid=False):
+    while True:
+        input(f"\nPress Enter to sweep {label} ({zone.name})...")
+        sweep_zone(zone, label)
+        last_lit = ask_int(f"Last LIT LED index on {label} (0-79)", 39, 0, 79)
+        if last_lit is None:
+            continue
+        count = last_lit + 1
+        if not ask_mid:
+            return count, None
+        mid_default = max(1, count // 2)
+        mid = ask_int(f"Bottom-corner turn LED index on {label} (1-{count-1})", mid_default, 1, max(1, count - 1))
+        if mid is None:
+            continue
+        return count, mid
+
+
+def main():
+    print("Stopping rgb-wave.service for calibration...")
+    subprocess.run(["systemctl", "stop", "rgb-wave.service"], check=False)
+    updated = False
+
+    try:
+        c = OpenRGBClient(HOST, PORT, name="RGBCalibrate")
+        mb = next(d for d in c.devices if "z890" in d.name.lower())
+
+        resized = False
+        for z in mb.zones:
+            if z.name.lower().startswith("addressable rgb header"):
+                if len(z.leds) != 80:
+                    z.resize(80)
+                    resized = True
+        if resized:
+            time.sleep(0.45)
+            c.update()
+            mb = next(d for d in c.devices if "z890" in d.name.lower())
+
+        mode_map = {m.name.lower(): m for m in mb.modes}
+        for wanted in ("direct", "static"):
+            if wanted in mode_map:
+                mb.set_mode(mode_map[wanted])
+                break
+
+        dim = RGBColor(10, 7, 3)
+        for dev in c.devices:
+            if "lian li" in dev.name.lower() or len(dev.leds) == 0:
+                continue
+            try:
+                dev.set_colors([dim] * len(dev.leds), fast=True)
+            except Exception:
+                pass
+
+        z_by_name = {z.name.lower(): z for z in mb.zones}
+        n_fans, _ = measure_header(z_by_name["addressable rgb header 2"], "ARGB2 (Fans + CPU Cooler)")
+        n_cable, _ = measure_header(z_by_name["addressable rgb header 3"], "ARGB3 (Motherboard Cable)")
+        n_oval, mid_oval = measure_header(z_by_name["addressable rgb header 1"], "ARGB1 (Front Panel Oval)", ask_mid=True)
+
+        cfg = json.load(open(LAYOUT_PATH))
+        for rule in cfg["mappings"]:
+            zname = rule.get("zone")
+            if zname == "Addressable RGB Header 2":
+                rule["resize"] = n_fans
+                rule["segments"] = [
+                    {"start": 0, "end": n_fans, "x0": 0.08, "y0": 0.32, "x1": 0.56, "y1": 0.38}
+                ]
+            elif zname == "Addressable RGB Header 3":
+                rule["resize"] = n_cable
+                rule["segments"] = [
+                    {"start": 0, "end": n_cable, "x0": 0.45, "y0": 0.38, "x1": 0.39, "y1": 0.38}
+                ]
+            elif zname == "Addressable RGB Header 1":
+                rule["resize"] = n_oval
+                rule["segments"] = [
+                    {"start": 0, "end": mid_oval, "x0": 0.58, "y0": 0.12, "x1": 0.59, "y1": 0.88},
+                    {"start": mid_oval, "end": n_oval, "x0": 0.61, "y0": 0.88, "x1": 0.62, "y1": 0.12},
+                ]
+
+        with open(LAYOUT_PATH, "w") as f:
+            json.dump(cfg, f, indent=2)
+        updated = True
+        print(
+            f"\nSaved exact counts to {LAYOUT_PATH}: "
+            f"ARGB2(fans)={n_fans}, ARGB3(cable)={n_cable}, ARGB1(oval)={n_oval} (turn@{mid_oval})"
+        )
+    finally:
+        print("Restarting rgb-wave.service...")
+        subprocess.run(["systemctl", "start", "rgb-wave.service"], check=False)
+        if updated:
+            time.sleep(2.0)
+            subprocess.run(["/usr/local/bin/rgb-wave-now", "205"], check=False)
+
+
+if __name__ == "__main__":
+    main()
