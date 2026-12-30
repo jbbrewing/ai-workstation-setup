@@ -1,0 +1,59 @@
+#!/opt/load-rgb/.venv/bin/python
+import subprocess
+import sys
+import time
+from openrgb import OpenRGBClient
+from openrgb.utils import RGBColor
+
+HOST = "127.0.0.1"
+PORT = 6742
+INCLUDE_HUB = "--include-hub" in sys.argv
+
+
+def set_all(client, color):
+    for dev in client.devices:
+        if not INCLUDE_HUB and "lian li" in dev.name.lower():
+            continue
+        if len(dev.leds) > 0:
+            try:
+                dev.set_colors([color] * len(dev.leds), fast=True)
+            except Exception:
+                pass
+
+
+def main():
+    client = OpenRGBClient(HOST, PORT, name="RGBProbe")
+    dim = RGBColor(15, 10, 5)
+    highlight = RGBColor(255, 40, 180)
+
+    print("=== OpenRGB Device & Zone Summary ===")
+    for i, dev in enumerate(client.devices):
+        print(f"[{i}] {dev.name} ({len(dev.leds)} LEDs)")
+        for zi, z in enumerate(dev.zones):
+            print(f"    zone[{zi}] {z.name}: {len(z.leds)} LEDs")
+
+    try:
+        for i, dev in enumerate(client.devices):
+            name_l = dev.name.lower()
+            if not INCLUDE_HUB and "lian li" in name_l:
+                continue
+            if len(dev.leds) == 0:
+                continue
+            for zi, z in enumerate(dev.zones):
+                if len(z.leds) == 0:
+                    continue
+                set_all(client, dim)
+                colors = [dim] * len(dev.leds)
+                offset = sum(len(dev.zones[k].leds) for k in range(zi))
+                for k in range(len(z.leds)):
+                    colors[offset + k] = highlight
+                dev.set_colors(colors, fast=True)
+                input(f"\n>>> LIT MAGENTA: [{i}] {dev.name} / zone[{zi}] {z.name} ({len(z.leds)} LEDs). Press Enter...")
+    except KeyboardInterrupt:
+        print("\nStopped early.")
+    finally:
+        subprocess.run(["/usr/local/bin/rgb-color", "--from-config"], check=False)
+
+
+if __name__ == "__main__":
+    main()
