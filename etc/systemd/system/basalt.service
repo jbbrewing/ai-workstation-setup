@@ -1,0 +1,17 @@
+[Unit]
+Description=Basalt LLM Inference Server (RTX 5080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=brewing
+WorkingDirectory=/home/brewing/ai/basalt
+EnvironmentFile=-/home/brewing/ai/basalt/basalt.env
+ExecStart=/home/brewing/ai/basalt/bin/basalt serve --config /home/brewing/ai/basalt/basalt_config.json --host 127.0.0.1 --port 8081
+Restart=on-failure
+RestartSec=5
+MemoryMax=44G
+
+[Install]
+WantedBy=multi-user.target
