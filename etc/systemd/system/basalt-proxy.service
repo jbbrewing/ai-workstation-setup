@@ -1,0 +1,13 @@
+[Unit]
+Description=Basalt Telemetry Reverse Proxy for RGB State Machine
+After=network.target basalt.service
+Wants=basalt.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/rgb-wave/basalt_proxy.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
