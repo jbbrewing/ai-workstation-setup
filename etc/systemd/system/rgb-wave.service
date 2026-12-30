@@ -1,0 +1,13 @@
+[Unit]
+Description=Calibrated Warm-White Idle + 2D Monochromatic RGB Wave & Basalt State Machine
+After=openrgb-server.service uni-sync.service basalt-proxy.service
+Wants=openrgb-server.service uni-sync.service
+
+[Service]
+Type=simple
+ExecStart=/opt/rgb-wave/rgb_wave.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
